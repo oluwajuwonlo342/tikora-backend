@@ -43,12 +43,17 @@ const eventSchema = new mongoose.Schema(
       trim: true,
     },
 
+    category: {
+      type: String,
+      required: true,
+      enum: [
+        'Party', 'Music', 'Tech', 'Church', 'Campus', 'Business', 'Comedy',
+        'Arts', 'Sports', 'Education', 'Festival', 'Food', 'Fashion', 'Charity',
+        'party', 'music', 'tech', 'church', 'campus', 'business', 'comedy',
+        'arts', 'sports', 'education', 'festival', 'food', 'fashion', 'charity'
+      ]
+    },
 
-  category: {
-    type: String,
-    required: true,
-    enum: ['Party', 'Music', 'Business', 'Arts', 'Sports', 'Education', 'Festival', 'party', 'music', 'business', 'arts', 'sports', 'education', 'festival']
-  },
     date: {
       type: Date,
       required: true,
@@ -105,14 +110,17 @@ const eventSchema = new mongoose.Schema(
         message: "At least one ticket type is required.",
       },
     },
-eventRevenue: {
-    type: Number,
-    default: 0
-  },
-  eventTicketsSold: {
-    type: Number,
-    default: 0
-  },
+
+    eventRevenue: {
+      type: Number,
+      default: 0
+    },
+
+    eventTicketsSold: {
+      type: Number,
+      default: 0
+    },
+
     status: {
       type: String,
       enum: [
