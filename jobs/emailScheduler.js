@@ -1,10 +1,15 @@
 import cron from "node-cron";
 import User from "../models/User.js";
 import Event from "../models/Event.js";
-import sendEmail from "../utils/sendEmail.js"; // Adjust path to your existing email utility
+import { sendBrevoEmail, escapeHtml } from "../utils/brevoMail.js";
 
-// Helper: Fetch upcoming published events for email digests
-const getUpcomingEvents = async (limit = 5) => {
+const getClientUrl = () => {
+  const raw = process.env.CLIENT_URL || "";
+  return raw.split(",")[0].trim().replace(/\/+$/, "");
+};
+
+// Fetch upcoming published events for email digests
+const getUpcomingEvents = async (limit = 4) => {
   return await Event.find({
     status: "published",
     date: { $gte: new Date() },
@@ -14,37 +19,45 @@ const getUpcomingEvents = async (limit = 5) => {
     .lean();
 };
 
-// Helper: Build clean HTML list of upcoming events
+// Build clean HTML cards for upcoming events
 const buildEventsHtml = (events) => {
   if (!events.length) {
-    return "<p>Stay tuned—exciting new events are coming soon on Tikora!</p>";
+    return "<p style='color: #555;'>Stay tuned—exciting new events are coming soon on Tikora!</p>";
   }
+
+  const baseUrl = getClientUrl();
 
   return events
     .map(
       (ev) => `
-      <div style="margin-bottom: 16px; padding: 12px; border: 1px solid #eee; border-radius: 8px;">
-        <h3 style="margin: 0 0 6px;">${ev.title}</h3>
-        <p style="margin: 0 0 4px; color: #555;">
+      <div style="margin-bottom: 16px; padding: 15px; background: #ffffff; border: 1px solid #eeeeee; border-radius: 10px; text-align: left;">
+        <h3 style="margin: 0 0 6px; color: #111;">${escapeHtml(ev.title)}</h3>
+        <p style="margin: 0 0 8px; color: #555; font-size: 14px;">
           📅 ${new Date(ev.date).toLocaleDateString("en-NG", {
+            timeZone: "Africa/Lagos",
             weekday: "short",
             month: "short",
             day: "numeric",
-          })} &nbsp;|&nbsp; 📍 ${ev.venue}, ${ev.location}
+          })} &nbsp;|&nbsp; 📍 ${escapeHtml(ev.venue)}, ${escapeHtml(ev.location)}
         </p>
-        <a href="${process.env.FRONTEND_URL}/events/${ev._id}" style="color: #e11d48; font-weight: bold;">
-          Get Tickets →
-        </a>
+        ${
+          baseUrl
+            ? `<a href="${baseUrl}/events/${ev._id}" style="color: #ff5a36; font-weight: bold; text-decoration: none;">Get Tickets →</a>`
+            : ""
+        }
       </div>
     `
     )
     .join("");
 };
 
-// Helper: Send bulk emails in safe batches so your SMTP/API provider doesn't rate-limit you
+// Send bulk emails in safe batches using your Brevo HTTP API helper
 const sendBulkCampaign = async ({ subject, heading, message }) => {
   try {
-    const users = await User.find({ email: { $exists: true, $ne: "" } })
+    const users = await User.find({
+      email: { $exists: true, $ne: "" },
+      isActive: { $ne: false },
+    })
       .select("name email")
       .lean();
 
@@ -59,20 +72,24 @@ const sendBulkCampaign = async ({ subject, heading, message }) => {
 
       await Promise.allSettled(
         batch.map((user) =>
-          sendEmail({
+          sendBrevoEmail({
             to: user.email,
+            toName: user.name || undefined,
+            senderName: "Tikora Events",
             subject,
             html: `
-              <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; color: #111;">
-                <h2>Hi ${user.name || "there"},</h2>
-                <h3>${heading}</h3>
-                <p style="line-height: 1.6; color: #333;">${message}</p>
-                <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;" />
-                <h4>Upcoming Events You Might Love:</h4>
-                ${eventsHtml}
-                <p style="font-size: 12px; color: #888; margin-top: 24px;">
-                  You received this email because you have an account on Tikora.
-                </p>
+              <div style="font-family: sans-serif; padding: 20px; background: #f9f9f9;">
+                <div style="max-width: 600px; margin: auto; background: #ffffff; padding: 28px; border-radius: 14px; border: 1px solid #eee;">
+                  <h2 style="color: #ff5a36; margin-top: 0;">${escapeHtml(heading)}</h2>
+                  <p style="color: #111;">Hi <strong>${escapeHtml(user.name || "there")}</strong>,</p>
+                  <p style="line-height: 1.6; color: #444;">${escapeHtml(message)}</p>
+                  <hr style="border: none; border-top: 1px solid #eee; margin: 22px 0;" />
+                  <h4 style="margin-bottom: 12px; color: #111;">Upcoming Events You Might Love:</h4>
+                  ${eventsHtml}
+                  <p style="font-size: 12px; color: #888; margin-top: 24px; text-align: center;">
+                    You received this email because you have an account on Tikora.
+                  </p>
+                </div>
               </div>
             `,
           })
@@ -80,9 +97,9 @@ const sendBulkCampaign = async ({ subject, heading, message }) => {
       );
     }
 
-    console.log(`✅ Campaign "${subject}" sent to ${users.length} users.`);
+    console.log(`✅ Campaign "${subject}" processed for ${users.length} users.`);
   } catch (error) {
-    console.error(`❌ Error running campaign "${subject}":`, error);
+    console.error(`❌ Error running campaign "${subject}":`, error.message);
   }
 };
 
@@ -134,8 +151,8 @@ export const startEmailScheduler = () => {
       const now = new Date(
         new Date().toLocaleString("en-US", { timeZone: "Africa/Lagos" })
       );
-      const month = now.getMonth() + 1; // 1 - 12
-      const day = now.getDate(); // 1 - 31
+      const month = now.getMonth() + 1;
+      const day = now.getDate();
 
       const specialDays = {
         "1-1": {
