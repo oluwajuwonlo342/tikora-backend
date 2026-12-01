@@ -13,6 +13,7 @@ import connectDB from "./config/db.js";
 import ticketRoutes from "./routes/ticketRoutes.js";
 import payoutRoutes from "./routes/payoutRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import { startEmailScheduler } from "./jobs/emailScheduler.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -95,6 +96,7 @@ const PORT = process.env.PORT || 5000;
 
 // Start listening only after the database is connected and indexes are fixed
 connectDB().then(() => {
+  startEmailScheduler();
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
   });
