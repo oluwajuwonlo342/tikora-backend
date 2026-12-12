@@ -3,7 +3,7 @@ import Event from "../models/Event.js";
 import Ticket from "../models/Ticket.js";
 import Payout from "../models/Payout.js";
 import cloudinary from "../config/cloudinary.js";
-import { sendBrevoEmail } from '../utils/brevoMail.js';
+import { sendBrevoEmail } from "../utils/brevoMail.js";
 
 // ==========================================
 // HELPERS
@@ -28,8 +28,6 @@ const escapeRegex = (value = "") =>
   String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Uploads the event image to Cloudinary.
-// - timeout: gives a slow connection up to 2 minutes instead of failing early
-// - transformation: Cloudinary shrinks very large photos (max 1600px) before storing them
 const uploadEventImage = (file) =>
   new Promise((resolve, reject) => {
     if (!file?.buffer) {
@@ -62,18 +60,6 @@ const uploadEventImage = (file) =>
 
 // ==========================================
 // TICKET TYPES
-//
-// Gross revenue is price x number sold, so these fields must be trustworthy:
-//   - "sold" is NEVER taken from the browser. It only comes from the saved event
-//     (a new ticket type always starts at 0).
-//   - Once a ticket type has sales, its price is locked.
-//   - Quantity can never go below the number already sold
-//     (set quantity equal to sold to end sales of a type early).
-//   - A ticket type that already has sales can't be removed or lost in an edit.
-//
-// existingTickets = the tickets already saved on the event (empty when creating).
-// If your ticket types have other fields (for example a description), add them
-// to the object returned at the end of the map below.
 // ==========================================
 const parseTickets = (tickets, existingTickets = []) => {
   let parsed = tickets;
@@ -107,28 +93,23 @@ const parseTickets = (tickets, existingTickets = []) => {
       throw new Error(`Ticket quantity for "${name}" must be a positive whole number.`);
     }
 
-    // Find the same ticket type already saved on the event (by id, otherwise by name)
     const existing = existingTickets.find(
       (t) =>
         (ticket?._id && t._id?.toString() === String(ticket._id)) || t.name === name
     );
     const sold = Number(existing?.sold) || 0;
 
-    // Once a ticket type has sales, its price is locked
     if (existing && sold > 0 && price !== Number(existing.price)) {
       throw new Error(`"${name}" already has sales, so its price can no longer be changed.`);
     }
 
-    // Quantity can't drop below what has already been sold
     if (quantity < sold) {
       throw new Error(`"${name}" has ${sold} tickets sold, so the quantity can't be lower than that.`);
     }
 
-    // "sold" is never taken from the browser. It only comes from the saved event.
     return { ...(existing?._id ? { _id: existing._id } : {}), name, price, quantity, sold };
   });
 
-  // A ticket type that already has sales can't be removed or lost in an edit
   const keptIds = new Set(result.filter((t) => t._id).map((t) => String(t._id)));
   const keptNames = new Set(result.map((t) => t.name));
 
@@ -233,7 +214,6 @@ export const createEvent = async (req, res) => {
     let cleanedTickets;
 
     try {
-      // New event: every ticket type starts with sold = 0
       cleanedTickets = parseTickets(tickets);
     } catch (error) {
       return res.status(400).json({
@@ -242,7 +222,6 @@ export const createEvent = async (req, res) => {
       });
     }
 
-    // Upload only after validating the submitted event and tickets.
     const uploadResult = await uploadEventImage(req.file);
     uploadedImagePublicId = uploadResult.public_id;
 
@@ -271,7 +250,6 @@ export const createEvent = async (req, res) => {
   } catch (error) {
     console.error("Create event error:", error);
 
-    // Avoid leaving an uploaded image behind if database creation fails.
     if (uploadedImagePublicId) {
       try {
         await cloudinary.uploader.destroy(uploadedImagePublicId);
@@ -352,7 +330,7 @@ export const getEventById = async (req, res) => {
     const event = await Event.findOneAndUpdate(
       { _id: id, status: "published" },
       { $inc: { views: 1 } },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     ).populate("organizer", "name avatar email");
 
     if (!event) {
@@ -524,7 +502,6 @@ export const updateEvent = async (req, res) => {
     if (location !== undefined) event.location = String(location).trim();
     if (venue !== undefined) event.venue = String(venue).trim();
 
-    // Only allow recognized statuses.
     if (status !== undefined) {
       const allowedStatuses = ["draft", "published", "cancelled"];
 
@@ -540,8 +517,6 @@ export const updateEvent = async (req, res) => {
 
     if (tickets !== undefined) {
       try {
-        // Pass the saved tickets so "sold" is kept, prices with sales stay locked,
-        // and ticket types with sales can't disappear.
         event.tickets = parseTickets(tickets, event.tickets);
       } catch (error) {
         return res.status(400).json({
@@ -562,7 +537,6 @@ export const updateEvent = async (req, res) => {
 
       await event.save();
 
-      // Remove old image only after the updated event has been saved.
       if (oldImagePublicId) {
         try {
           await cloudinary.uploader.destroy(oldImagePublicId);
@@ -645,8 +619,6 @@ export const deleteEvent = async (req, res) => {
       });
     }
 
-    // Do not automatically delete tickets or payout history here.
-    // Those records may be needed for refunds, reconciliation, and audits.
     await Event.findByIdAndDelete(id);
 
     if (event.imagePublicId) {
@@ -706,8 +678,6 @@ export const getOrganizerStats = async (req, res) => {
     ]);
 
     const totalEvents = events.length;
-
-    // This assumes each Ticket document represents one sold ticket.
     const totalTicketsSold = tickets.length;
 
     let totalGrossEarned = 0;
@@ -719,9 +689,6 @@ export const getOrganizerStats = async (req, res) => {
       }
     }
 
-    // These are payouts still pending or approved, not necessarily completed
-    // withdrawals. Completed payouts should be accounted for according to
-    // your wallet's actual balance/settlement rules.
     const activePayouts = payouts.filter((payout) =>
       ["pending", "approved"].includes(payout.status)
     );
@@ -733,7 +700,6 @@ export const getOrganizerStats = async (req, res) => {
 
     const availableTotalRevenue = totalGrossEarned - totalActivePayouts;
 
-    // Unified transaction history.
     const transactions = [];
 
     for (const ticket of tickets) {
@@ -768,7 +734,6 @@ export const getOrganizerStats = async (req, res) => {
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
     );
 
-    // Event-level performance.
     const eventAnalytics = events.map((event) => {
       let eventGross = 0;
       let eventTicketsSold = 0;
@@ -884,12 +849,15 @@ export const addAuthenticator = async (req, res) => {
       });
     }
 
-    // CLIENT_URL must be your deployed frontend URL, not your backend URL.
-    const clientUrl = (
+    // Use the primary frontend URL even if CLIENT_URL has comma-separated origins
+    const primaryClientUrl = (
       process.env.CLIENT_URL || "https://tikora.onrender.com"
-    ).replace(/\/+$/, "");
+    )
+      .split(",")[0]
+      .trim()
+      .replace(/\/+$/, "");
 
-    const scannerLink = `${clientUrl}/organizer/scanner`;
+    const scannerLink = `${primaryClientUrl}/organizer/scanner`;
 
     const html = `
       <div style="font-family:Arial,sans-serif;padding:24px;background:#f9f9f9;">
@@ -918,13 +886,14 @@ export const addAuthenticator = async (req, res) => {
       const result = await sendBrevoEmail({
         to: cleanEmail,
         toName: cleanName,
+        senderName: "Tikora",
         subject: `You've been invited to scan tickets for: ${event.title}`,
         html,
       });
 
       console.log(
         `Scanner invite accepted by Brevo for ${cleanEmail}. Message ID: ${
-          result.messageId || "not provided"
+          result?.messageId || "not provided"
         }`
       );
     } catch (mailError) {
@@ -959,42 +928,35 @@ export const getEventAttendees = async (req, res) => {
     const { id } = req.params;
     const event = await Event.findById(id);
 
-    if (!event) return res.status(404).json({ success: false, message: 'Event not found' });
+    if (!event) return res.status(404).json({ success: false, message: "Event not found" });
 
-    // Verify requesting user is the organizer or admin
-    if (event.organizer.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
-      return res.status(403).json({ success: false, message: 'Not authorized' });
+    if (event.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Not authorized" });
     }
 
-    // Only populate 'buyer', because 'user' does not exist in the Ticket schema
     const tickets = await Ticket.find({ event: id })
-      .populate('buyer', 'name email')
+      .populate("buyer", "name email")
       .lean();
 
     res.status(200).json({
       success: true,
-      attendees: tickets.map(t => ({
+      attendees: tickets.map((t) => ({
         ticketId: t._id,
         ticketCode: t.ticketCode || t._id,
-
-        // Safely extract the attendee name or fallback to the buyer's name
         userName: t.attendee?.firstName
-          ? `${t.attendee.firstName} ${t.attendee.lastName || ''}`.trim()
-          : (t.buyer?.name || 'Guest User'),
-
-        userEmail: t.attendee?.email || t.buyer?.email || 'N/A',
-
-        ticketTier: t.ticketType || 'Standard',
+          ? `${t.attendee.firstName} ${t.attendee.lastName || ""}`.trim()
+          : t.buyer?.name || "Guest User",
+        userEmail: t.attendee?.email || t.buyer?.email || "N/A",
+        ticketTier: t.ticketType || "Standard",
         price: t.ticketPrice || t.price || 0,
-
-        isScanned: t.status === 'used' || false,
+        isScanned: t.status === "used" || false,
         scannedAt: t.usedAt || null,
-        purchasedAt: t.createdAt
-      }))
+        purchasedAt: t.createdAt,
+      })),
     });
   } catch (error) {
-    console.error('Error fetching attendees:', error);
-    res.status(500).json({ success: false, message: 'Server error fetching attendees' });
+    console.error("Error fetching attendees:", error);
+    res.status(500).json({ success: false, message: "Server error fetching attendees" });
   }
 };
 
@@ -1009,42 +971,41 @@ export const sendBulkEmailToAttendees = async (req, res) => {
     const message = req.body.message?.trim();
 
     if (!subject || !message) {
-      return res.status(400).json({ success: false, message: 'Subject and message are required' });
+      return res.status(400).json({ success: false, message: "Subject and message are required" });
     }
 
     if (subject.length > 150 || message.length > 5000) {
       return res.status(400).json({
         success: false,
-        message: 'Subject must be under 150 characters and message under 5000.'
+        message: "Subject must be under 150 characters and message under 5000.",
       });
     }
 
     const event = await Event.findById(id);
-    if (!event) return res.status(404).json({ success: false, message: 'Event not found' });
+    if (!event) return res.status(404).json({ success: false, message: "Event not found" });
 
-    if (event.organizer.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
-      return res.status(403).json({ success: false, message: 'Not authorized' });
+    if (event.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Not authorized" });
     }
 
-    // Cancelled tickets should not receive event updates.
-    // Buyer is populated in case the attendee email is missing.
-    const tickets = await Ticket.find({ event: id, status: { $ne: 'cancelled' } })
-      .populate('buyer', 'email');
+    const tickets = await Ticket.find({ event: id, status: { $ne: "cancelled" } })
+      .populate("buyer", "email");
 
-    const emails = [...new Set(
-      tickets
-        .map(t => (t.attendee?.email || t.buyer?.email || '').trim().toLowerCase())
-        .filter(Boolean)
-    )];
+    const emails = [
+      ...new Set(
+        tickets
+          .map((t) => (t.attendee?.email || t.buyer?.email || "").trim().toLowerCase())
+          .filter(Boolean)
+      ),
+    ];
 
     if (emails.length === 0) {
-      return res.status(400).json({ success: false, message: 'No attendee emails found for this event.' });
+      return res.status(400).json({ success: false, message: "No attendee emails found for this event." });
     }
 
-    // The organizer's text is escaped, so it can't inject HTML or scripts into the email
     const safeTitle = escapeHtml(event.title);
-    const safeMessage = escapeHtml(message).replace(/\n/g, '<br>');
-    const cleanSubject = `[${event.title}] ${subject}`.replace(/[\r\n]+/g, ' ');
+    const safeMessage = escapeHtml(message).replace(/\n/g, "<br>");
+    const cleanSubject = `[${event.title}] ${subject}`.replace(/[\r\n]+/g, " ");
 
     const html = `
       <div style="font-family: sans-serif; padding: 20px; line-height: 1.6;">
@@ -1055,19 +1016,18 @@ export const sendBulkEmailToAttendees = async (req, res) => {
       </div>
     `;
 
-    // Promise.allSettled stops one bad email from crashing the rest
     const results = await Promise.allSettled(
-      emails.map(email =>
+      emails.map((email) =>
         sendBrevoEmail({
           to: email,
           subject: cleanSubject,
           html,
-          senderName: "Tickora"
+          senderName: "Tickora",
         })
       )
     );
 
-    const sent = results.filter(r => r.status === 'fulfilled').length;
+    const sent = results.filter((r) => r.status === "fulfilled").length;
     const failed = results.length - sent;
 
     res.status(200).json({
@@ -1077,10 +1037,10 @@ export const sendBulkEmailToAttendees = async (req, res) => {
           ? `Broadcast email sent successfully to ${sent} attendee(s).`
           : `Sent to ${sent} attendee(s). ${failed} failed.`,
       sent,
-      failed
+      failed,
     });
   } catch (error) {
-    console.error('Error sending bulk email:', error);
-    res.status(500).json({ success: false, message: 'Failed to send broadcast email' });
+    console.error("Error sending bulk email:", error);
+    res.status(500).json({ success: false, message: "Failed to send broadcast email" });
   }
 };
