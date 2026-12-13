@@ -3,7 +3,7 @@ import Event from "../models/Event.js";
 import Ticket from "../models/Ticket.js";
 import Payout from "../models/Payout.js";
 import cloudinary from "../config/cloudinary.js";
-import { sendBrevoEmail } from "../utils/brevoMail.js";
+import { sendBrevoEmail, sendBrevoBatch } from "../utils/brevoMail.js";
 
 // ==========================================
 // HELPERS
@@ -848,11 +848,11 @@ export const addAuthenticator = async (req, res) => {
       });
     }
 
-    // Prefer an https:// URL from CLIENT_URL so email filters don't block http://localhost links
+    // Prefer an https:// URL from CLIENT_URL. Local links are skipped because phones can't open them.
     const configuredUrls = (process.env.CLIENT_URL || "")
       .split(",")
       .map((u) => u.trim().replace(/\/+$/, ""))
-      .filter(Boolean);
+      .filter((u) => u && !/\/\/(localhost|127\.0\.0\.1|192\.168\.)/i.test(u));
 
     const publicClientUrl =
       configuredUrls.find((u) => u.startsWith("https://")) ||
@@ -891,7 +891,7 @@ export const addAuthenticator = async (req, res) => {
       const result = await sendBrevoEmail({
         to: cleanEmail,
         toName: cleanName,
-        senderName: "Tikora",
+        senderName: "Tickora",
         replyTo: req.user.email || process.env.EMAIL_FROM,
         subject: `Ticket Scanner Access: ${event.title}`,
         html,
@@ -1021,26 +1021,31 @@ export const sendBulkEmailToAttendees = async (req, res) => {
       </div>
     `;
 
-    const results = await Promise.allSettled(
-      emails.map((email) =>
-        sendBrevoEmail({
-          to: email,
-          subject: cleanSubject,
-          html,
-          senderName: "Tickora",
-        })
-      )
-    );
+    const { sent, failed, invalid, errors } = await sendBrevoBatch({
+      recipients: emails,
+      subject: cleanSubject,
+      html,
+      replyTo: req.user.email,
+      senderName: "Tickora",
+    });
 
-    const sent = results.filter((r) => r.status === "fulfilled").length;
-    const failed = results.length - sent;
+    if (sent === 0) {
+      return res.status(502).json({
+        success: false,
+        message: errors[0] || "No valid attendee email addresses.",
+        sent,
+        failed,
+      });
+    }
+
+    const skipped = invalid.length ? ` ${invalid.length} invalid address(es) skipped.` : "";
 
     res.status(200).json({
       success: true,
       message:
-        failed === 0
+        (failed === 0
           ? `Broadcast email sent successfully to ${sent} attendee(s).`
-          : `Sent to ${sent} attendee(s). ${failed} failed.`,
+          : `Sent to ${sent} attendee(s). ${failed} failed.`) + skipped,
       sent,
       failed,
     });
