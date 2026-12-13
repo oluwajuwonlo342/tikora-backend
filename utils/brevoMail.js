@@ -17,12 +17,34 @@ export const escapeHtml = (value = "") =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+// Converts HTML into clean plain text so receiving mail servers (Yahoo, Outlook, Gmail)
+// do not greylist or silently drop HTML-only transactional emails.
+const htmlToPlainText = (html = "") =>
+  String(html)
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gi, "$2 ($1)")
+    .replace(/<\/(p|div|h[1-6]|li|tr|br)>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
 /**
  * @param {Object} options
  * @param {string} options.to
  * @param {string} [options.toName]
  * @param {string} options.subject
  * @param {string} options.html
+ * @param {string} [options.text]
+ * @param {string} [options.replyTo]
  * @param {Array<{name: string, content: string}>} [options.attachments] content = base64 string
  * @param {string} [options.senderName]
  */
@@ -31,8 +53,10 @@ export const sendBrevoEmail = async ({
   toName,
   subject,
   html,
+  text,
+  replyTo,
   attachments = [],
-  senderName = "Tickora",
+  senderName = "Tikora",
 }) => {
   if (!process.env.BREVO_API_KEY) {
     throw new Error("BREVO_API_KEY is not set.");
@@ -42,11 +66,16 @@ export const sendBrevoEmail = async ({
     throw new Error("EMAIL_FROM is not set.");
   }
 
+  const cleanTo = String(to || "").trim().toLowerCase();
+  const senderEmail = String(process.env.EMAIL_FROM).trim();
+
   const payload = {
-    sender: { name: senderName, email: process.env.EMAIL_FROM },
-    to: [toName ? { email: to, name: toName } : { email: to }],
-    subject,
+    sender: { name: senderName, email: senderEmail },
+    replyTo: { email: replyTo || senderEmail, name: senderName },
+    to: [toName ? { email: cleanTo, name: String(toName).trim() } : { email: cleanTo }],
+    subject: String(subject || "").trim(),
     htmlContent: html,
+    textContent: text || htmlToPlainText(html),
   };
 
   if (attachments.length > 0) {
