@@ -789,7 +789,6 @@ export const getOrganizerStats = async (req, res) => {
     });
   }
 };
-
 // ==========================================
 // ADD TICKET AUTHENTICATOR - SCANNER INVITE
 // ==========================================
@@ -849,15 +848,18 @@ export const addAuthenticator = async (req, res) => {
       });
     }
 
-    // Use the primary frontend URL even if CLIENT_URL has comma-separated origins
-    const primaryClientUrl = (
-      process.env.CLIENT_URL || "https://tikora.onrender.com"
-    )
-      .split(",")[0]
-      .trim()
-      .replace(/\/+$/, "");
+    // Prefer an https:// URL from CLIENT_URL so email filters don't block http://localhost links
+    const configuredUrls = (process.env.CLIENT_URL || "")
+      .split(",")
+      .map((u) => u.trim().replace(/\/+$/, ""))
+      .filter(Boolean);
 
-    const scannerLink = `${primaryClientUrl}/organizer/scanner`;
+    const publicClientUrl =
+      configuredUrls.find((u) => u.startsWith("https://")) ||
+      configuredUrls[0] ||
+      "https://tikora.onrender.com";
+
+    const scannerLink = `${publicClientUrl}/organizer/scanner`;
 
     const html = `
       <div style="font-family:Arial,sans-serif;padding:24px;background:#f9f9f9;">
@@ -875,8 +877,11 @@ export const addAuthenticator = async (req, res) => {
               Open Ticket Scanner
             </a>
           </p>
+          <p style="color:#555;font-size:13px;">
+            Or copy this link into your browser: ${escapeHtml(scannerLink)}
+          </p>
           <p style="color:#777;font-size:12px;">
-            If you do not have an account, you may need to create one first.
+            If you do not have an account, please create one using ${escapeHtml(cleanEmail)} first.
           </p>
         </div>
       </div>
@@ -887,7 +892,8 @@ export const addAuthenticator = async (req, res) => {
         to: cleanEmail,
         toName: cleanName,
         senderName: "Tikora",
-        subject: `You've been invited to scan tickets for: ${event.title}`,
+        replyTo: req.user.email || process.env.EMAIL_FROM,
+        subject: `Ticket Scanner Access: ${event.title}`,
         html,
       });
 
@@ -901,7 +907,7 @@ export const addAuthenticator = async (req, res) => {
 
       return res.status(502).json({
         success: false,
-        message: "Could not send the invitation email. Please try again later.",
+        message: mailError.message || "Could not send the invitation email.",
       });
     }
 
@@ -918,7 +924,6 @@ export const addAuthenticator = async (req, res) => {
     });
   }
 };
-
 // ==========================================
 // GET EVENT ATTENDEES (ORGANIZER/ADMIN)
 // ==========================================
